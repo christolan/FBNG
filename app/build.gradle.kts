@@ -31,20 +31,42 @@ val envFileValues: Map<String, String> = rootProject.file(".env")
     ?.toMap()
     .orEmpty()
 
-fun signingValue(name: String): String {
-    val value = System.getenv(name)?.takeIf { it.isNotBlank() }
-        ?: envFileValues[name]?.takeIf { it.isNotBlank() }
-    return value ?: throw GradleException(
-        "FBNG signs every build with the release key, but $name is empty. " +
-            "Create .env in the repository root with the four FBNG_RELEASE_* values " +
-            "(it is git-ignored), or export them. See docs/build-release.md.",
-    )
+private data class ReleaseSigning(
+    val storeFile: File,
+    val storePassword: String,
+    val keyAlias: String,
+    val keyPassword: String,
+)
+
+private fun readReleaseSigning(values: Map<String, String>): ReleaseSigning? {
+    val storeFile = values["FBNG_RELEASE_STORE_FILE"]?.takeIf { it.isNotBlank() } ?: return null
+    val storePassword = values["FBNG_RELEASE_STORE_PASSWORD"]?.takeIf { it.isNotBlank() } ?: return null
+    val keyAlias = values["FBNG_RELEASE_KEY_ALIAS"]?.takeIf { it.isNotBlank() } ?: return null
+    val keyPassword = values["FBNG_RELEASE_KEY_PASSWORD"]?.takeIf { it.isNotBlank() } ?: return null
+    return ReleaseSigning(file(storeFile), storePassword, keyAlias, keyPassword)
 }
 
-val releaseStoreFile = signingValue("FBNG_RELEASE_STORE_FILE")
-val releaseStorePassword = signingValue("FBNG_RELEASE_STORE_PASSWORD")
-val releaseKeyAlias = signingValue("FBNG_RELEASE_KEY_ALIAS")
-val releaseKeyPassword = signingValue("FBNG_RELEASE_KEY_PASSWORD")
+private fun readSharedReleaseSigning(): ReleaseSigning? {
+    val keystoresDir = File(System.getProperty("user.home"), ".android/keystores")
+    val propsFile = File(keystoresDir, "maozi-release.properties")
+    if (!propsFile.isFile) return null
+    val props = Properties().apply { propsFile.inputStream().use(::load) }
+    val storeFile = props.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let(::File)
+        ?: File(keystoresDir, "maozi-release.jks")
+    val storePassword = props.getProperty("storePassword")?.takeIf { it.isNotBlank() } ?: return null
+    val keyPassword = props.getProperty("keyPassword")?.takeIf { it.isNotBlank() } ?: storePassword
+    if (!storeFile.isFile) return null
+    return ReleaseSigning(storeFile, storePassword, "fbng", keyPassword)
+}
+
+private val releaseSigning = readReleaseSigning(System.getenv())
+    ?: readReleaseSigning(envFileValues)
+    ?: readSharedReleaseSigning()
+    ?: throw GradleException(
+        "FBNG signs every build with the release key, but no signing configuration was found. " +
+            "Set the four FBNG_RELEASE_* environment variables, create .env in the repository root, " +
+            "or configure ~/.android/keystores/maozi-release.properties. See docs/build-release.md.",
+    )
 val fbneoCoreZipEntry = "lib/arm64-v8a/libfbneo_libretro_android.so"
 
 val fbneoZipSha256 = pin("fbneo.zipSha256")
@@ -153,10 +175,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(releaseStoreFile)
-            storePassword = releaseStorePassword
-            keyAlias = releaseKeyAlias
-            keyPassword = releaseKeyPassword
+            storeFile = releaseSigning.storeFile
+            storePassword = releaseSigning.storePassword
+            keyAlias = releaseSigning.keyAlias
+            keyPassword = releaseSigning.keyPassword
             storeType = "PKCS12"
             enableV1Signing = true
             enableV2Signing = true
