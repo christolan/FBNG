@@ -48,6 +48,7 @@ internal class AppUpdate(private val context: FbngApplication) {
     private var sessionId: Int? = null
 
     fun checkOnStartup() {
+        if (BuildConfig.DEBUG) return
         if (state.value == UpdateState.Unchecked) check(clearCache = true)
     }
 

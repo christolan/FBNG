@@ -101,7 +101,7 @@ jobs:
           FBNG_RELEASE_KEY_PASSWORD: ${{ secrets.FBNG_RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          args=(:app:testDebugUnitTest :app:assembleRelease --no-daemon --stacktrace)
+          args=(:app:testDebugUnitTest :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace)
           build_log="${RUNNER_TEMP}/fbng-gradle.log"
           if ./gradlew "${args[@]}" 2>&1 | tee "$build_log"; then
             exit 0

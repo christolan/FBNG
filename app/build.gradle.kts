@@ -18,19 +18,6 @@ val fbneoPin = Properties().apply {
 fun pin(key: String): String =
     fbneoPin.getProperty(key) ?: error("core/fbneo.pin.properties is missing $key")
 
-val envFileValues: Map<String, String> = rootProject.file(".env")
-    .takeIf { it.isFile }
-    ?.readLines()
-    ?.mapNotNull { raw ->
-        val line = raw.trim().removePrefix("export ").trim()
-        if (line.isEmpty() || line.startsWith("#")) return@mapNotNull null
-        val separator = line.indexOf('=')
-        if (separator <= 0) return@mapNotNull null
-        line.substring(0, separator).trim() to line.substring(separator + 1).trim().trim('"', '\'')
-    }
-    ?.toMap()
-    .orEmpty()
-
 private data class ReleaseSigning(
     val storeFile: File,
     val storePassword: String,
@@ -38,35 +25,33 @@ private data class ReleaseSigning(
     val keyPassword: String,
 )
 
-private fun readReleaseSigning(values: Map<String, String>): ReleaseSigning? {
-    val storeFile = values["FBNG_RELEASE_STORE_FILE"]?.takeIf { it.isNotBlank() } ?: return null
-    val storePassword = values["FBNG_RELEASE_STORE_PASSWORD"]?.takeIf { it.isNotBlank() } ?: return null
-    val keyAlias = values["FBNG_RELEASE_KEY_ALIAS"]?.takeIf { it.isNotBlank() } ?: return null
-    val keyPassword = values["FBNG_RELEASE_KEY_PASSWORD"]?.takeIf { it.isNotBlank() } ?: return null
-    return ReleaseSigning(file(storeFile), storePassword, keyAlias, keyPassword)
-}
+private fun loadReleaseSigning(): ReleaseSigning? {
+    val envStoreFile = providers.environmentVariable("FBNG_RELEASE_STORE_FILE").orNull?.takeIf { it.isNotBlank() }
+    val envStorePassword = providers.environmentVariable("FBNG_RELEASE_STORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    val envKeyAlias = providers.environmentVariable("FBNG_RELEASE_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+    val envKeyPassword = providers.environmentVariable("FBNG_RELEASE_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    if (envStoreFile != null && envStorePassword != null && envKeyAlias != null && envKeyPassword != null) {
+        val keystore = file(envStoreFile)
+        if (!keystore.isFile) {
+            throw GradleException("FBNG_RELEASE_STORE_FILE does not exist: $envStoreFile")
+        }
+        return ReleaseSigning(keystore, envStorePassword, envKeyAlias, envKeyPassword)
+    }
 
-private fun readSharedReleaseSigning(): ReleaseSigning? {
-    val keystoresDir = File(System.getProperty("user.home"), ".android/keystores")
-    val propsFile = File(keystoresDir, "maozi-release.properties")
+    val keystoreDir = File(providers.systemProperty("user.home").get(), ".android/keystores/fbng")
+    val propsFile = File(keystoreDir, "signing.properties")
     if (!propsFile.isFile) return null
     val props = Properties().apply { propsFile.inputStream().use(::load) }
     val storeFile = props.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let(::File)
-        ?: File(keystoresDir, "maozi-release.jks")
+        ?: File(keystoreDir, "release.p12")
     val storePassword = props.getProperty("storePassword")?.takeIf { it.isNotBlank() } ?: return null
+    val keyAlias = props.getProperty("keyAlias")?.takeIf { it.isNotBlank() } ?: "fbng"
     val keyPassword = props.getProperty("keyPassword")?.takeIf { it.isNotBlank() } ?: storePassword
     if (!storeFile.isFile) return null
-    return ReleaseSigning(storeFile, storePassword, "fbng", keyPassword)
+    return ReleaseSigning(storeFile, storePassword, keyAlias, keyPassword)
 }
 
-private val releaseSigning = readReleaseSigning(System.getenv())
-    ?: readReleaseSigning(envFileValues)
-    ?: readSharedReleaseSigning()
-    ?: throw GradleException(
-        "FBNG signs every build with the release key, but no signing configuration was found. " +
-            "Set the four FBNG_RELEASE_* environment variables, create .env in the repository root, " +
-            "or configure ~/.android/keystores/maozi-release.properties. See docs/build-release.md.",
-    )
+private val releaseSigning = loadReleaseSigning()
 val fbneoCoreZipEntry = "lib/arm64-v8a/libfbneo_libretro_android.so"
 
 val fbneoZipSha256 = pin("fbneo.zipSha256")
@@ -154,8 +139,8 @@ android {
         applicationId = "com.xiaojiwei.fbng"
         minSdk = 33
         targetSdk = 36
-        versionCode = 30
-        versionName = "0.11.0"
+        versionCode = 31
+        versionName = "0.11.1"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -173,26 +158,30 @@ android {
         }
     }
 
-    signingConfigs {
-        create("release") {
-            storeFile = releaseSigning.storeFile
-            storePassword = releaseSigning.storePassword
-            keyAlias = releaseSigning.keyAlias
-            keyPassword = releaseSigning.keyPassword
-            storeType = "PKCS12"
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
+    if (releaseSigning != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseSigning.storeFile
+                storePassword = releaseSigning.storePassword
+                keyAlias = releaseSigning.keyAlias
+                keyPassword = releaseSigning.keyPassword
+                storeType = "PKCS12"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("release")
+            applicationIdSuffix = ".debug"
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            if (releaseSigning != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -229,6 +218,23 @@ android {
 
     val jniOut = layout.buildDirectory.dir("fbneo-jni").get().asFile
     sourceSets.getByName("main").jniLibs.directories.add(jniOut.absolutePath)
+}
+
+if (releaseSigning == null) {
+    tasks.matching {
+        it.name == "preReleaseBuild" ||
+            it.name == "assembleRelease" ||
+            it.name == "packageRelease" ||
+            it.name == "bundleRelease" ||
+            it.name == "signReleaseBundle"
+    }.configureEach {
+        doFirst {
+            throw GradleException(
+                "Missing release signing config. Configure ~/.android/keystores/fbng/signing.properties " +
+                    "or set FBNG_RELEASE_* environment variables. See docs/build-release.md.",
+            )
+        }
+    }
 }
 
 val extractLibretroJni = tasks.register("extractLibretroJni") {
